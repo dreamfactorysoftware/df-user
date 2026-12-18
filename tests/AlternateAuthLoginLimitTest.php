@@ -62,10 +62,15 @@ class AlternateAuthLoginLimitTest extends TestCase
                 $this->emailField = 'email';
             }
 
+            protected function generateFilter($request)
+            {
+                return trim($request->input($this->usernameField));
+            }
+
             protected function getRemoteUser($filter)
             {
                 $this->lookups++;
-                if ($filter !== '(username=dan)') {
+                if ($filter !== 'dan') {
                     throw new UnauthorizedException('Invalid user information provided.');
                 }
 
