@@ -3,6 +3,7 @@
 namespace DreamFactory\Core\User\Resources;
 
 use DreamFactory\Core\Exceptions\RestException;
+use DreamFactory\Core\Exceptions\TooManyRequestsException;
 use DreamFactory\Core\System\Resources\UserSessionResource;
 
 class Session extends UserSessionResource
@@ -19,6 +20,8 @@ class Session extends UserSessionResource
                 $authenticator = $userService->getAltAuthenticator();
 
                 return $authenticator->handleLogin($this->request);
+            } catch (TooManyRequestsException $e) {
+                throw $e;
             } catch (\Exception $e) {
                 throw new RestException(
                     $e->getCode(),
