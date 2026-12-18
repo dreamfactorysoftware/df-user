@@ -10,6 +10,7 @@ use DreamFactory\Core\Models\User;
 use DreamFactory\Core\Utility\ResourcesWrapper;
 use DreamFactory\Core\Utility\Session;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Log;
 use ServiceManager;
 
 class AlternateAuth
@@ -37,6 +38,9 @@ class AlternateAuth
 
     /** @var array */
     protected $filters = [];
+
+    /** @var array Named parameter values for the filter built by generateFilter() */
+    protected $filterParams = [];
 
     /**
      * AlternateAuth constructor.
@@ -88,55 +92,80 @@ class AlternateAuth
     }
 
     /**
-     * Generates filter string based on request parameter and configured options
+     * Generates filter string based on request parameter and configured options.
+     *
+     * Each value is passed to the DB service as a named parameter (see $filterParams),
+     * so the filter string itself holds only the configured field names.
      *
      * @param \DreamFactory\Core\Contracts\ServiceRequestInterface $request
      *
      * @return string
+     * @throws \DreamFactory\Core\Exceptions\UnauthorizedException
      */
     protected function generateFilter($request)
     {
-        $this->filters[$this->usernameField] = trim($request->input($this->usernameField));
+        $this->filters[$this->usernameField] = trim($this->credentialValue($request->input($this->usernameField)));
         foreach ($this->otherFields as $of) {
             $of = trim($of);
-            $this->filters[$of] = $request->input($of);
+            $this->filters[$of] = $this->credentialValue($request->input($of));
         }
 
         $string = '';
         $multiple = 0;
+        $this->filterParams = [];
         foreach ($this->filters as $f => $v) {
             if (!empty($string)) {
                 $string .= " AND ";
                 $multiple = 1;
             }
-            if (is_bool($v) || 'true' === strtolower($v) || 'false' === strtolower($v)) {
+            if (is_bool($v) || 'true' === strtolower((string)$v) || 'false' === strtolower((string)$v)) {
                 if ($v === true || $v === 'true') {
                     $v = 1;
                 } else {
                     $v = 0;
                 }
             }
-            // Reject filter-syntax metacharacters in the user-supplied value.
-            // A username like `admin) OR (1=1` would otherwise become
-            // `(username=admin) OR (1=1)` and match every row.
+            // Accept plain values only; filter syntax characters are not part of a credential.
             if (is_string($v) && preg_match('/[()\'\"]|\b(AND|OR|NOT)\b/i', $v) === 1) {
                 throw new UnauthorizedException('Invalid characters in authentication credentials.');
             }
-            $string .= "($f=$v)";
+            $param = ':alt_auth_' . count($this->filterParams);
+            $this->filterParams[$param] = $v;
+            $string .= "($f = $param)";
         }
 
         return ($multiple) ? "(" . $string . ")" : $string;
     }
 
     /**
-     * Retrieves the user from remote source
+     * Returns a request value usable as a lookup value: a scalar, or an empty string when not given.
      *
-     * @param $filter
+     * @param mixed $value
+     *
+     * @return string|int|float|bool
+     * @throws \DreamFactory\Core\Exceptions\UnauthorizedException
+     */
+    protected function credentialValue($value)
+    {
+        if (is_null($value)) {
+            return '';
+        }
+        if (!is_scalar($value)) {
+            throw new UnauthorizedException('Invalid credential supplied.');
+        }
+
+        return $value;
+    }
+
+    /**
+     * Retrieves the user from remote source.
+     *
+     * Any lookup that does not find exactly one record ends with the same response.
+     * Lookups that find several records or that the DB service cannot run are written to the log.
+     *
+     * @param string $filter Filter from generateFilter(), sent with its named parameter values
      *
      * @return mixed
-     * @throws \DreamFactory\Core\Exceptions\BadRequestException
-     * @throws \DreamFactory\Core\Exceptions\InternalServerErrorException
-     * @throws \DreamFactory\Core\Exceptions\RestException
      * @throws \DreamFactory\Core\Exceptions\UnauthorizedException
      * @throws \Exception
      */
@@ -147,7 +176,7 @@ class AlternateAuth
             $this->service,
             Verbs::GET,
             $resource,
-            ['filter' => $filter],
+            ['filter' => $filter, 'params' => $this->filterParams],
             [], null, null, false
         );
         $status = $response->getStatusCode();
@@ -156,10 +185,13 @@ class AlternateAuth
             $result = ResourcesWrapper::unwrapResources($response->getContent());
             if (!Arr::isAssoc($result)) {
                 if (count($result) > 1) {
-                    throw new InternalServerErrorException('An unexpected error occurred. More than one user found with your credentials!');
+                    Log::warning(
+                        'Alternate authentication lookup on service \'' . $this->service . '\' table \'' .
+                        $this->table . '\' found ' . count($result) . ' records, one is required.'
+                    );
                 }
-                if (count($result) === 0) {
-                    throw new UnauthorizedException('Invalid user information provided.');
+                if (count($result) !== 1) {
+                    throw new UnauthorizedException('Invalid credential supplied.');
                 }
                 $result = $result[0];
             }
@@ -170,10 +202,12 @@ class AlternateAuth
             if ($status >= 400) {
                 $content = $response->getContent();
                 $message = array_get($content, 'error.message', $message);
-            } else {
-                $status = 500;
             }
-            throw new RestException($status, $message);
+            Log::error(
+                'Alternate authentication lookup on service \'' . $this->service . '\' table \'' .
+                $this->table . '\' failed: ' . $message
+            );
+            throw new UnauthorizedException('Invalid credential supplied.');
         }
     }
 
