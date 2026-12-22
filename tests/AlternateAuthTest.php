@@ -93,8 +93,20 @@ class AlternateAuthTest extends \DreamFactory\Core\Testing\TestCase
         );
         $filterString = $this->invokeMethod($auth, 'generateFilter', [$request]);
         $this->assertEquals(
-            '((is_active=1) AND (is_smart=1) AND (is_big=0) AND (email=admin@test.com) AND (is_sys_admin=1) AND (last_name=))',
+            '((is_active = :alt_auth_0) AND (is_smart = :alt_auth_1) AND (is_big = :alt_auth_2) AND ' .
+            '(email = :alt_auth_3) AND (is_sys_admin = :alt_auth_4) AND (last_name = :alt_auth_5))',
             $filterString
+        );
+        $this->assertEquals(
+            [
+                ':alt_auth_0' => 1,
+                ':alt_auth_1' => '1',
+                ':alt_auth_2' => 0,
+                ':alt_auth_3' => 'admin@test.com',
+                ':alt_auth_4' => 1,
+                ':alt_auth_5' => '',
+            ],
+            $this->getNonPublicProperty($auth, 'filterParams')
         );
     }
 
@@ -199,7 +211,7 @@ class AlternateAuthTest extends \DreamFactory\Core\Testing\TestCase
         );
         \DreamFactory\Core\Utility\Session::put('app.id', 1);
         $this->expectException(\DreamFactory\Core\Exceptions\UnauthorizedException::class);
-        $this->expectExceptionMessage('Invalid user information provided');
+        $this->expectExceptionMessage('Invalid credential supplied');
         print_r($auth->handleLogin($request));
     }
 
@@ -240,7 +252,7 @@ class AlternateAuthTest extends \DreamFactory\Core\Testing\TestCase
         );
         \DreamFactory\Core\Utility\Session::put('app.id', 1);
         $this->expectException(\DreamFactory\Core\Exceptions\UnauthorizedException::class);
-        $this->expectExceptionMessage('Invalid user information provided');
+        $this->expectExceptionMessage('Invalid credential supplied');
         $auth->handleLogin($request);
     }
 
