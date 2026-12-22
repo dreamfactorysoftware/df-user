@@ -7,6 +7,7 @@ use DreamFactory\Core\Exceptions\InternalServerErrorException;
 use DreamFactory\Core\Exceptions\RestException;
 use DreamFactory\Core\Exceptions\UnauthorizedException;
 use DreamFactory\Core\Models\User;
+use DreamFactory\Core\Utility\LoginAttemptLimiter;
 use DreamFactory\Core\Utility\ResourcesWrapper;
 use DreamFactory\Core\Utility\Session;
 use Illuminate\Support\Arr;
@@ -70,21 +71,28 @@ class AlternateAuth
      */
     public function handleLogin($request)
     {
-        $filterString = $this->generateFilter($request);
-        $remoteUser = $this->getRemoteUser($filterString);
-        $password = $request->input($this->passwordField);
-        $passwordHash = array_get($remoteUser, $this->passwordField);
+        // Counted per service and user name, within the login attempt limits.
+        $username = LoginAttemptLimiter::credential($request->input($this->usernameField), $this->usernameField);
+        LoginAttemptLimiter::credential($request->input($this->passwordField), $this->passwordField);
+        $account = [$this->service, $username];
 
-        if ($this->verifyPassword($password, $passwordHash)) {
-            $user = $this->createShadowUser($remoteUser);
-            $forever = $request->input(static::REMEMBER_ME);
-            $appId = Session::get('app.id');
-            Session::setUserInfoWithJWT($user, $forever, $appId);
+        return LoginAttemptLimiter::attempt($account, function () use ($request) {
+            $filterString = $this->generateFilter($request);
+            $remoteUser = $this->getRemoteUser($filterString);
+            $password = $request->input($this->passwordField);
+            $passwordHash = array_get($remoteUser, $this->passwordField);
 
-            return Session::getPublicInfo();
-        } else {
-            throw new UnauthorizedException('Invalid credential supplied.');
-        }
+            if ($this->verifyPassword($password, $passwordHash)) {
+                $user = $this->createShadowUser($remoteUser);
+                $forever = $request->input(static::REMEMBER_ME);
+                $appId = Session::get('app.id');
+                Session::setUserInfoWithJWT($user, $forever, $appId);
+
+                return Session::getPublicInfo();
+            } else {
+                throw new UnauthorizedException('Invalid credential supplied.');
+            }
+        });
     }
 
     /**
